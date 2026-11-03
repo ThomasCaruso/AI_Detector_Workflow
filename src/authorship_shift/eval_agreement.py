@@ -257,3 +257,49 @@ def select_review_subset(items: Sequence[Mapping[str, str]], n: int, seed: str) 
             cond_count[pick["condition"]] += 1
             strat_count[pick["stratum"]] += 1
     return chosen
+
+
+def document_bootstrap(
+    a: Sequence[OutputEvaluation], b: Sequence[OutputEvaluation], *, reps: int = 2000, seed: int = 0,
+) -> dict[str, Any]:
+    """Percentile intervals from resampling whole source documents with replacement.
+
+    Descriptive uncertainty only. With 8 documents the interval is coarse and
+    can be unstable; replicates where a statistic is not estimable are counted
+    and excluded, never imputed.
+    """
+
+    import random
+
+    am = {_key(e): e for e in a}
+    bm = {_key(e): e for e in b}
+    common = sorted(set(am) & set(bm))
+    docs = sorted({k[0] for k in common})
+    by_doc = {d: [k for k in common if k[0] == d] for d in docs}
+    rng = random.Random(seed)
+    stats: dict[str, list[float]] = {"task_compliance_kappa": [], "fidelity_icc_2_1": []}
+    not_estimable = Counter()
+    for _ in range(reps):
+        keys = [k for d in (rng.choice(docs) for _ in docs) for k in by_doc[d]]
+        known = [k for k in keys if am[k].task_compliant is not None and bm[k].task_compliant is not None]
+        kappa = cohen_kappa([am[k].task_compliant for k in known], [bm[k].task_compliant for k in known]).value
+        rows = [[am[k].fidelity_total, bm[k].fidelity_total] for k in keys if am[k].fidelity_in_scope and bm[k].fidelity_in_scope]
+        for name, value in (("task_compliance_kappa", kappa), ("fidelity_icc_2_1", icc_2_1(rows) if len(rows) >= 2 else None)):
+            if value is None:
+                not_estimable[name] += 1
+            else:
+                stats[name].append(value)
+
+    def interval(values: list[float]) -> list[float] | None:
+        if not values:
+            return None
+        values = sorted(values)
+        return [round(values[int(0.025 * (len(values) - 1))], 4), round(values[int(0.975 * (len(values) - 1))], 4)]
+
+    return {
+        "method": "percentile bootstrap over source documents (cluster resampling)",
+        "documents": len(docs), "reps": reps, "seed": seed,
+        "intervals_95": {name: interval(v) for name, v in stats.items()},
+        "not_estimable_reps": dict(not_estimable),
+        "caveat": "descriptive only; with few documents the interval is coarse and not a gate",
+    }

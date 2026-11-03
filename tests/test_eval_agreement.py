@@ -167,8 +167,8 @@ def test_leave_one_document_out_and_per_document_agreement_are_reported():
     assert s1["leave_one_document_out_kappa_min"] is not None
 
 
-def test_criteria_are_reported_as_unfrozen():
-    assert compare_sessions(grid("s1"), grid("s2"))["criteria_frozen"] is False
+def test_criteria_frozen_flag_is_reported():
+    assert compare_sessions(grid("s1"), grid("s2"))["criteria_frozen"] is True
 
 
 # --- human subset selection -------------------------------------------------
@@ -203,3 +203,27 @@ def test_review_subset_covers_every_document_and_balances_conditions():
 def test_review_subset_refuses_duplicate_keys():
     with pytest.raises(ValueError):
         select_review_subset(items() + items()[:1], 5, "s")
+
+
+# --- document bootstrap -------------------------------------------------------
+
+def test_document_bootstrap_is_seeded_and_reports_intervals():
+    from authorship_shift.eval_agreement import document_bootstrap
+
+    a, b = grid("s1"), grid("s2", flip={(3, 0), (5, 2)}, fid_shift=0)
+    r1 = document_bootstrap(a, b, reps=200, seed=7)
+    r2 = document_bootstrap(a, b, reps=200, seed=7)
+    assert r1 == r2
+    assert r1["documents"] == 8
+    lo, hi = r1["intervals_95"]["task_compliance_kappa"]
+    assert lo <= hi <= 1.0
+
+
+def test_document_bootstrap_counts_unestimable_replicates():
+    from authorship_shift.eval_agreement import document_bootstrap
+
+    a = [ev("s1", f"doc{d}", "u0") for d in range(3)]
+    b = [ev("s2", f"doc{d}", "u0") for d in range(3)]
+    r = document_bootstrap(a, b, reps=50, seed=1)
+    assert r["intervals_95"]["task_compliance_kappa"] is None
+    assert r["not_estimable_reps"]["task_compliance_kappa"] == 50

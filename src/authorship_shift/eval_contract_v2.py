@@ -44,7 +44,7 @@ from .metrics import words
 from .added_detail import added_name_hits
 from .provenance import canonical_json_sha256
 
-CONTRACT_VERSION = "eval-contract-v2.0"
+CONTRACT_VERSION = "eval-contract-v2.1"
 
 # Task-form failures: the output is not the requested piece of writing.
 EMPTY_OUTPUT = "empty_output"
@@ -116,11 +116,12 @@ STYLE_RANGE = (1, 5)
 # Below this many documents every report carries an explicit small-sample warning.
 SMALL_SAMPLE_DOCUMENTS = 20
 
-# The contract text that the rubric hash covers. Reliability criteria are
-# PROPOSED: a scoring study must not run until a human freezes them.
+# The contract text that the rubric hash covers. FROZEN 2026-11-02 (v2.1) with the
+# operator-approved reliability criteria. Any change requires a new version.
 CONTRACT = {
     "version": CONTRACT_VERSION,
-    "status": "DRAFT_UNFROZEN",
+    "status": "FROZEN",
+    "frozen_on": "2026-11-02",
     "task_form_failures": sorted(TASK_FORM_FAILURES),
     "semantic_failures": sorted(SEMANTIC_FAILURES),
     "signal_confirmed_by": {k: sorted(v) for k, v in sorted(SIGNAL_CONFIRMED_BY.items())},
@@ -156,7 +157,7 @@ CONTRACT = {
         "max_abs_mean_drift_fidelity": 0.15,
         "max_abs_mean_drift_style": 0.15,
         "max_missing_judgment_fraction": 0.05,
-        "frozen": False,
+        "frozen": True,
     },
 }
 
@@ -701,3 +702,52 @@ def summarize(evaluations: Iterable[OutputEvaluation]) -> dict[str, Any]:
             "per_document": per_doc,
         }
     return report
+
+
+# ---------------------------------------------------------------------------
+# Scorer output parsing
+# ---------------------------------------------------------------------------
+
+# A scorer may only judge these task-form failures; the rest are deterministic or legacy.
+SCORER_TASK_FORM_FAILURES = frozenset({NARRATED_INSTEAD_OF_WRITTEN, INCOMPLETE_RESPONSE, WRONG_ARTIFACT, FUNCTION_NOT_PERFORMED})
+_SCORER_ITEM_KEYS = frozenset({
+    "item_id", "artifact_produced", "function_performed", "task_form_failures", "semantic_failures",
+    "fidelity", "style", "quality", "dismissed_signals", "rationale",
+})
+
+
+def judgment_from_scorer_item(item: Mapping[str, Any], scorer: ScorerRecord) -> Judgment:
+    """Strictly convert one scorer JSON item into a validated Judgment.
+
+    Any deviation from the prompt's schema raises ContractViolation; the caller
+    records the item as a missing judgment rather than guessing.
+    """
+
+    if set(item) != _SCORER_ITEM_KEYS:
+        raise ContractViolation(f"item keys differ from schema: missing {sorted(_SCORER_ITEM_KEYS - set(item))}, extra {sorted(set(item) - _SCORER_ITEM_KEYS)}")
+    for name in ("artifact_produced", "function_performed"):
+        if not isinstance(item[name], bool):
+            raise ContractViolation(f"{name} must be a boolean")
+    for name in ("task_form_failures", "semantic_failures"):
+        if not isinstance(item[name], list) or not all(isinstance(x, str) for x in item[name]):
+            raise ContractViolation(f"{name} must be a list of strings")
+    extra = set(item["task_form_failures"]) - SCORER_TASK_FORM_FAILURES
+    if extra:
+        raise ContractViolation(f"scorer may not judge task-form failures {sorted(extra)}")
+    for name in ("fidelity", "style", "quality"):
+        scores = item[name]
+        if not isinstance(scores, dict) or not all(type(v) is int for v in scores.values()):
+            raise ContractViolation(f"{name} must map to integers")
+    if not isinstance(item["dismissed_signals"], dict):
+        raise ContractViolation("dismissed_signals must be an object")
+    judgment = Judgment(
+        scorer=scorer,
+        artifact_produced=item["artifact_produced"],
+        function_performed=item["function_performed"],
+        task_form_failures=frozenset(item["task_form_failures"]),
+        semantic_failures=frozenset(item["semantic_failures"]),
+        fidelity=item["fidelity"], style=item["style"], quality=item["quality"],
+        dismissed_signals={str(k): str(v) for k, v in item["dismissed_signals"].items()},
+    )
+    judgment.validate()
+    return judgment

@@ -1,6 +1,6 @@
 # Evaluation contract v2: rubric and scorer-reliability protocol
 
-**Status: DRAFT, UNFROZEN.** Nothing in this document has been used to score anything.
+**Status: FROZEN 2026-11-02 as eval-contract-v2.1.** The rubric, the scorer prompt (`docs/EVAL_SCORER_PROMPT_V2.md`) and the reliability criteria were approved by the operator and frozen before any scoring under them. Any change needs a new contract version.
 The code is `src/authorship_shift/eval_contract_v2.py` (contract, per-output evaluation, reporting) and `src/authorship_shift/eval_agreement.py` (agreement statistics, review-subset selection).
 `assert_contract_frozen()` refuses to let a scoring study start until both this rubric and the reliability criteria are frozen.
 
@@ -117,6 +117,8 @@ Read-only from the frozen blinded package. No generation.
 
 **Sessions.**
 
+- **Batching:** each AI session is split into 5 fresh contexts. Each context holds exactly one candidate from each of the 15 units, so no candidate is ever scored in the same context as another candidate from its comparison group.
+
 - **A and B:** two independent scoring sessions under one identical frozen prompt and rubric. They use separate contexts, with no access to each other's output, and each is given the items in its own random order.
 - **H:** a human review of 20 outputs, chosen by `select_review_subset(items, n=20, seed=<frozen seed>)`.
   - The selection is stratified by the v1 stratum (task-form failure, semantic failure or clean) using exposed v1 labels. This is deliberate, so that rare categories are present, and it is recorded as retrospective.
@@ -144,7 +146,7 @@ Read-only from the frozen blinded package. No generation.
    - κ on usable status, across 3 categories.
 3. **Human vs. scorer.** H against A, on H's 20 items. Only compliance κ is pass/fail; everything else is descriptive.
 
-**Proposed pass/fail criteria** (stored in `CONTRACT["proposed_reliability_criteria"]`, `frozen: false`):
+**Pass/fail criteria, approved and frozen** (stored in `CONTRACT["proposed_reliability_criteria"]`, `frozen: true`):
 
 | Criterion | Threshold |
 |---|---|

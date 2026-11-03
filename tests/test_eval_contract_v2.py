@@ -258,11 +258,23 @@ def test_out_of_contract_judgments_are_refused(bad):
         evaluate_output(SPEC, GOOD_TEXT, judged(**bad), condition="c")
 
 
-def test_scoring_study_guard_refuses_while_draft():
+def test_scoring_study_guard_refuses_a_draft_and_accepts_the_frozen_contract():
+    draft = v2.CONTRACT | {"status": "DRAFT_UNFROZEN"}
     with pytest.raises(ContractViolation):
-        v2.assert_contract_frozen()
-    frozen = v2.CONTRACT | {"status": "FROZEN", "proposed_reliability_criteria": v2.CONTRACT["proposed_reliability_criteria"] | {"frozen": True}}
-    v2.assert_contract_frozen(frozen)
+        v2.assert_contract_frozen(draft)
+    unfrozen_criteria = v2.CONTRACT | {"proposed_reliability_criteria": v2.CONTRACT["proposed_reliability_criteria"] | {"frozen": False}}
+    with pytest.raises(ContractViolation):
+        v2.assert_contract_frozen(unfrozen_criteria)
+    v2.assert_contract_frozen()
+
+
+def test_frozen_contract_criteria_match_the_approved_values():
+    c = v2.CONTRACT["proposed_reliability_criteria"]
+    assert v2.CONTRACT_VERSION == "eval-contract-v2.1" and c["frozen"] is True
+    assert (c["task_compliance_kappa_min"], c["task_compliance_percent_agreement_min"], c["task_compliance_human_vs_scorer_kappa_min"],
+            c["task_compliance_leave_one_document_out_kappa_min"], c["fidelity_total_icc_2_1_min"], c["failure_family_kappa_min"],
+            c["usable_status_kappa_min"], c["rare_category_min_positives"], c["max_abs_mean_drift_fidelity"],
+            c["max_abs_mean_drift_style"], c["max_missing_judgment_fraction"]) == (0.70, 0.85, 0.60, 0.50, 0.75, 0.60, 0.60, 5, 0.15, 0.15, 0.05)
 
 
 def test_contract_hash_is_stable():
@@ -406,3 +418,44 @@ def test_report_has_no_fidelity_style_composite():
     r = summarize([evaluate_output(SPEC, GOOD_TEXT, judged(), condition="c")])
     flat = str(r)
     assert "composite_score" not in flat and "overall_score" not in flat
+
+
+# --- scorer output parsing ----------------------------------------------------
+
+def scorer_item(**change):
+    item = {
+        "item_id": "A-001", "artifact_produced": True, "function_performed": True,
+        "task_form_failures": [], "semantic_failures": [], "fidelity": dict(FULL_FIDELITY),
+        "style": dict(STRONG_STYLE), "quality": {"coherence": 4, "readability": 5},
+        "dismissed_signals": {}, "rationale": "complete faithful summary",
+    }
+    item.update(change)
+    return item
+
+
+def test_valid_scorer_item_parses_into_a_judgment():
+    j = v2.judgment_from_scorer_item(scorer_item(semantic_failures=["contradiction"]), SCORER)
+    assert j.semantic_failures == {v2.CONTRADICTION} and j.scorer is SCORER
+
+
+@pytest.mark.parametrize("change", [
+    {"artifact_produced": "yes"},
+    {"task_form_failures": ["truncated"]},
+    {"task_form_failures": ["empty_output"]},
+    {"semantic_failures": ["task_failure"]},
+    {"fidelity": FULL_FIDELITY | {"content_coverage": 4.0}},
+    {"fidelity": FULL_FIDELITY | {"content_coverage": 9}},
+    {"quality": {"coherence": 4}},
+    {"dismissed_signals": ["possible_narration"]},
+    {"extra_field": 1},
+])
+def test_malformed_scorer_items_are_refused(change):
+    with pytest.raises(ContractViolation):
+        v2.judgment_from_scorer_item(scorer_item(**change), SCORER)
+
+
+def test_missing_scorer_field_is_refused():
+    item = scorer_item()
+    del item["quality"]
+    with pytest.raises(ContractViolation):
+        v2.judgment_from_scorer_item(item, SCORER)
