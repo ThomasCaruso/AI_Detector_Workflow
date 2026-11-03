@@ -139,11 +139,42 @@ def test_empty_output_fails_deterministically_without_judgment():
     assert e.task_compliant is False and not e.usable
 
 
-def test_truncated_generation_fails_even_if_judged_well():
-    e = evaluate_output(SPEC, GOOD_TEXT, judged(), condition="c", truncated=True)
+CUT_TEXT = "Over 6 weeks in Leeds, 40 volunteers tried the pilot, and the results are still"
 
-    assert v2.TRUNCATED in e.deterministic_task_form_failures
+
+def test_token_limit_plus_unfinished_sentence_is_confirmed_truncation():
+    e = evaluate_output(SPEC, CUT_TEXT, judged(), condition="c", hit_token_limit=True)
+
+    assert e.deterministic_task_form_failures == {v2.TRUNCATED}
     assert e.task_compliant is False and not e.fidelity_in_scope
+    assert e.usable_status == "not_usable"
+
+
+def test_token_limit_with_a_clean_ending_is_only_a_signal():
+    """Reaching max_new_tokens is not proof the piece is unfinished."""
+
+    unresolved = evaluate_output(SPEC, GOOD_TEXT, judged(), condition="c", hit_token_limit=True)
+    complete = evaluate_output(
+        SPEC, GOOD_TEXT, judged(dismissed_signals={v2.SIGNAL_HIT_TOKEN_LIMIT: "piece is complete"}),
+        condition="c", hit_token_limit=True,
+    )
+    incomplete = evaluate_output(
+        SPEC, GOOD_TEXT, judged(task_form_failures=frozenset({v2.INCOMPLETE_RESPONSE})),
+        condition="c", hit_token_limit=True,
+    )
+
+    assert unresolved.deterministic_task_form_failures == frozenset()
+    assert unresolved.unresolved_signals == (v2.SIGNAL_HIT_TOKEN_LIMIT,)
+    assert unresolved.usable_status == "undetermined" and not unresolved.fidelity_in_scope
+    assert complete.usable_status == "usable"
+    assert incomplete.usable_status == "not_usable"
+
+
+def test_unfinished_sentence_without_token_limit_is_only_a_signal():
+    e = evaluate_output(SPEC, CUT_TEXT, judged(), condition="c")
+
+    assert e.deterministic_task_form_failures == frozenset()
+    assert e.unresolved_signals == (v2.SIGNAL_NO_TERMINAL_PUNCTUATION,)
 
 
 def test_missing_terminal_punctuation_needs_confirmation():
@@ -275,15 +306,42 @@ def test_v1_unknown_flag_or_uncategorised_failure_is_refused():
         evaluate_v1_row(row)
 
 
+def test_v1_row_without_task_failure_is_unknown_not_compliant():
+    e = evaluate_v1_row(v1_row())
+
+    assert e.task_compliant is None
+    assert e.usable_status == "undetermined" and not e.usable
+    assert not e.fidelity_in_scope
+
+
+def test_v1_truncated_row_is_a_token_limit_signal_not_a_confirmed_truncation():
+    e = evaluate_v1_row(v1_row(truncated=True))
+
+    assert e.deterministic_task_form_failures == frozenset()
+    assert e.unresolved_signals == (v2.SIGNAL_HIT_TOKEN_LIMIT,)
+
+
+def test_v1_semantic_failure_is_decisive_even_with_unknown_compliance():
+    e = evaluate_v1_row(v1_row(flags=["material_immutable_detail_error"]))
+
+    assert e.task_compliant is None
+    assert e.usable_status == "not_usable"
+
+
 # --- reporting ------------------------------------------------------------
+
+def ev(doc, unit, condition, *, tf=frozenset(), sem=frozenset(), fidelity=FULL_FIDELITY):
+    spec = TaskSpec(unit_id=f"{doc}#{unit}", document=doc, communicative_function="summarize")
+    return evaluate_output(spec, "A complete synthetic piece of writing.",
+                           judged(task_form_failures=frozenset(tf), semantic_failures=frozenset(sem), fidelity=fidelity),
+                           condition=condition)
+
 
 def test_flattened_count_inversion_is_visible_in_the_report():
     """Reproduces the scale-sweep pattern: equal flattened counts, opposite families."""
 
-    base = [evaluate_v1_row(v1_row(doc=d, unit=f"u{i}", condition="base", flags=["task_failure"] if i == 0 else []))
-            for d in ("d1", "d2") for i in range(2)]
-    adapter = [evaluate_v1_row(v1_row(doc=d, unit=f"u{i}", condition="adapter", flags=["material_immutable_detail_error"] if i == 0 else []))
-               for d in ("d1", "d2") for i in range(2)]
+    base = [ev(d, f"u{i}", "base", tf={v2.NARRATED_INSTEAD_OF_WRITTEN} if i == 0 else ()) for d in ("d1", "d2") for i in range(2)]
+    adapter = [ev(d, f"u{i}", "adapter", sem={v2.IMMUTABLE_DETAIL_ERROR} if i == 0 else ()) for d in ("d1", "d2") for i in range(2)]
     r = summarize(base + adapter)["conditions"]
 
     for cond in ("base", "adapter"):
@@ -301,23 +359,47 @@ def test_flattened_count_inversion_is_visible_in_the_report():
 def test_document_is_the_unit_not_the_output():
     """One document with many outputs must not outweigh another with one."""
 
-    rows = [v1_row(doc="big", unit=f"u{i}", condition="c") for i in range(9)]
-    rows.append(v1_row(doc="small", unit="u0", condition="c", flags=["task_failure"]))
-    r = summarize(evaluate_v1_row(x) for x in rows)["conditions"]["c"]
+    evals = [ev("big", f"u{i}", "c") for i in range(9)] + [ev("small", "u0", "c", tf={v2.WRONG_ARTIFACT})]
+    r = summarize(evals)["conditions"]["c"]
 
     assert r["n_documents"] == 2
     assert r["n_outputs_descriptive_only"] == 10
     assert r["document_level_means"]["task_compliance_rate"] == 0.5  # not 0.9
     assert r["small_sample_warning"] and "2 source documents" in r["small_sample_warning"]
-    assert r["outputs_with_incomplete_scorer_metadata"] == 10
 
 
 def test_fidelity_mean_excludes_noncompliant_outputs():
-    rows = [v1_row(doc="d", unit="u0", condition="c", fidelity=8), v1_row(doc="d", unit="u1", condition="c", flags=["task_failure"])]
-    r = summarize(evaluate_v1_row(x) for x in rows)["conditions"]["c"]
+    low = {"content_coverage": 2, "immutable_detail_accuracy": 2, "qualification_preservation": 2, "unsupported_additions": 2}
+    r = summarize([ev("d", "u0", "c", fidelity=low), ev("d", "u1", "c", tf={v2.NARRATED_INSTEAD_OF_WRITTEN})])["conditions"]["c"]
 
     assert r["document_level_means"]["fidelity_mean_among_compliant"] == 8
     assert r["document_level_means"]["documents_contributing_fidelity"] == 1
+
+
+def test_unknown_compliance_cannot_inflate_rates_or_fidelity():
+    """v1 rows (compliance unknown) next to one confirmed failure: no point rate, only bounds."""
+
+    rows = [v1_row(doc="d", unit=f"u{i}", condition="c") for i in range(3)]
+    rows.append(v1_row(doc="d", unit="u3", condition="c", flags=["task_failure"]))
+    r = summarize(evaluate_v1_row(x) for x in rows)["conditions"]["c"]
+    m = r["document_level_means"]
+
+    assert m["task_compliance_rate"] is None
+    assert (m["task_compliance_rate_lower"], m["task_compliance_rate_upper"]) == (0.0, 0.75)
+    assert m["usable_rate"] is None
+    assert (m["usable_rate_lower"], m["usable_rate_upper"]) == (0.0, 0.75)
+    assert m["fidelity_mean_among_compliant"] is None
+    assert r["output_counts_descriptive"]["fidelity_basis_outputs"] == 0
+    assert r["outputs_with_incomplete_scorer_metadata"] == 4
+
+
+def test_one_undetermined_document_blocks_the_headline_point_rate():
+    evals = [ev("d1", "u0", "c"), evaluate_output(TaskSpec(unit_id="d2#u0", document="d2", communicative_function="x"),
+                                                    "A complete synthetic piece.", None, condition="c")]
+    m = summarize(evals)["conditions"]["c"]["document_level_means"]
+
+    assert m["usable_rate"] is None and m["task_compliance_rate"] is None
+    assert (m["usable_rate_lower"], m["usable_rate_upper"]) == (0.5, 1.0)
 
 
 def test_report_has_no_fidelity_style_composite():

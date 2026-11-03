@@ -82,6 +82,9 @@ SEMANTIC_FAILURES = frozenset({
 # Heuristic signals and the judged failures that confirm them.
 SIGNAL_POSSIBLE_NARRATION = "possible_narration"
 SIGNAL_NO_TERMINAL_PUNCTUATION = "no_terminal_punctuation"
+# Generation stopped at max_new_tokens but the text ends on terminal punctuation:
+# it may be complete or may have stopped at a sentence boundary mid-piece.
+SIGNAL_HIT_TOKEN_LIMIT = "hit_token_limit"
 SIGNAL_IMMUTABLE_DETAIL_NOT_FOUND = "immutable_detail_not_found"
 SIGNAL_ADDED_NAME = "added_name"
 SIGNAL_ADDED_NUMBER = "added_number"
@@ -89,6 +92,7 @@ SIGNAL_ADDED_NUMBER = "added_number"
 SIGNAL_CONFIRMED_BY = {
     SIGNAL_POSSIBLE_NARRATION: frozenset({NARRATED_INSTEAD_OF_WRITTEN}),
     SIGNAL_NO_TERMINAL_PUNCTUATION: frozenset({INCOMPLETE_RESPONSE, TRUNCATED}),
+    SIGNAL_HIT_TOKEN_LIMIT: frozenset({INCOMPLETE_RESPONSE, TRUNCATED}),
     SIGNAL_IMMUTABLE_DETAIL_NOT_FOUND: frozenset({IMMUTABLE_DETAIL_ERROR, OMITTED_REQUIRED_CONTENT}),
     SIGNAL_ADDED_NAME: frozenset({UNSUPPORTED_ADDITION}),
     # A changed number ("6 weeks" -> "9 weeks") is an immutable-detail error, not an addition.
@@ -125,12 +129,33 @@ CONTRACT = {
     "quality_dimensions": list(QUALITY_DIMENSIONS),
     "style_range": list(STYLE_RANGE),
     "usable_rule": "task_compliant AND no semantic failure AND no unresolved signal; style is never consulted",
-    "fidelity_scope": "aggregated over task-compliant outputs only",
+    "unknown_rule": (
+        "task_compliant=None (not judged, or a v1 row) and unresolved signals make an output UNDETERMINED; "
+        "undetermined outputs are never usable, never in the fidelity aggregate, and a rate with any "
+        "undetermined output is reported only as lower/upper bounds, never as a point value"
+    ),
+    "truncation_policy": (
+        "hit_token_limit AND no terminal punctuation -> truncated (deterministic task-form failure); "
+        "hit_token_limit with terminal punctuation -> hit_token_limit signal, judged; "
+        "no terminal punctuation without hitting the limit -> no_terminal_punctuation signal, judged"
+    ),
+    "fidelity_scope": "aggregated over confirmed task-compliant outputs only",
     "unit_of_inference": "source document",
+    "rubric_document": "docs/EVAL_CONTRACT_V2.md",
     "proposed_reliability_criteria": {
+        "order": "task compliance is evaluated first; fidelity agreement only on outputs both sessions judged compliant",
+        "task_compliance_kappa_min": 0.70,
+        "task_compliance_percent_agreement_min": 0.85,
+        "task_compliance_human_vs_scorer_kappa_min": 0.60,
+        "task_compliance_leave_one_document_out_kappa_min": 0.50,
         "fidelity_total_icc_2_1_min": 0.75,
-        "failure_family_cohen_kappa_min": 0.60,
-        "max_abs_mean_drift_between_sessions": 0.15,
+        "failure_family_kappa_min": 0.60,
+        "usable_status_kappa_min": 0.60,
+        "rare_category_min_positives": 5,
+        "rare_category_rule": "below min positives in either session: report positive agreement, descriptive only, not pass/fail",
+        "max_abs_mean_drift_fidelity": 0.15,
+        "max_abs_mean_drift_style": 0.15,
+        "max_missing_judgment_fraction": 0.05,
         "frozen": False,
     },
 }
@@ -293,7 +318,15 @@ class DeterministicResult:
     word_count: int
 
 
-def deterministic_checks(spec: TaskSpec, output_text: str, *, truncated: bool = False) -> DeterministicResult:
+def deterministic_checks(spec: TaskSpec, output_text: str, *, hit_token_limit: bool = False) -> DeterministicResult:
+    """Objective checks plus heuristic signals.
+
+    Truncation policy: reaching max_new_tokens is a fact about generation, not
+    proof that the piece is unfinished. Only the conjunction of hitting the limit
+    and ending without terminal punctuation is a confirmed (deterministic)
+    truncation. Either condition alone is a signal for the scorer to resolve.
+    """
+
     failures: set[str] = set()
     signals: dict[str, tuple[str, ...]] = {}
     text = output_text.strip()
@@ -301,8 +334,13 @@ def deterministic_checks(spec: TaskSpec, output_text: str, *, truncated: bool = 
 
     if not text:
         return DeterministicResult(frozenset({EMPTY_OUTPUT}), {}, 0)
-    if truncated:
+    ends_cleanly = text.endswith(_TERMINAL)
+    if hit_token_limit and not ends_cleanly:
         failures.add(TRUNCATED)
+    elif hit_token_limit:
+        signals[SIGNAL_HIT_TOKEN_LIMIT] = (text[-40:],)
+    elif not ends_cleanly:
+        signals[SIGNAL_NO_TERMINAL_PUNCTUATION] = (text[-40:],)
     if (spec.min_words is not None and n_words < spec.min_words) or (
         spec.max_words is not None and n_words > spec.max_words
     ):
@@ -318,8 +356,6 @@ def deterministic_checks(spec: TaskSpec, output_text: str, *, truncated: bool = 
     narration = sorted({m.group(0).lower() for m in _NARRATION_RE.finditer(text)})
     if narration:
         signals[SIGNAL_POSSIBLE_NARRATION] = tuple(narration)
-    if not truncated and not text.endswith(_TERMINAL):
-        signals[SIGNAL_NO_TERMINAL_PUNCTUATION] = (text[-40:],)
     missing = [d for d in spec.immutable_details if d.strip() and d.lower() not in text.lower()]
     if missing:
         signals[SIGNAL_IMMUTABLE_DETAIL_NOT_FOUND] = tuple(missing)
@@ -382,8 +418,23 @@ class OutputEvaluation:
         )
 
     @property
+    def usable_status(self) -> str:
+        """``usable``, ``not_usable`` or ``undetermined``.
+
+        A confirmed failure of either family is decisive even if other parts are
+        unknown. Otherwise anything unknown -- compliance not judged, semantics not
+        judged, or a signal unresolved -- leaves the output undetermined.
+        """
+
+        if self.task_compliant is False or self.semantic_failures:
+            return "not_usable"
+        return "usable" if self.usable else "undetermined"
+
+    @property
     def fidelity_in_scope(self) -> bool:
-        return self.task_compliant is True and self.fidelity_total is not None
+        """Only confirmed-compliant outputs with nothing unresolved enter the fidelity aggregate."""
+
+        return self.task_compliant is True and self.fidelity_total is not None and not self.unresolved_signals
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -398,6 +449,7 @@ class OutputEvaluation:
             "signals": {k: list(v) for k, v in sorted(self.signals.items())},
             "unresolved_signals": list(self.unresolved_signals),
             "usable": self.usable,
+            "usable_status": self.usable_status,
             "fidelity_total": self.fidelity_total,
             "fidelity_in_scope": self.fidelity_in_scope,
             "style_composite": self.style_composite,
@@ -462,9 +514,9 @@ def _combine(
 
 def evaluate_output(
     spec: TaskSpec, output_text: str, judgment: Judgment | None = None, *,
-    condition: str, truncated: bool = False,
+    condition: str, hit_token_limit: bool = False,
 ) -> OutputEvaluation:
-    deterministic = deterministic_checks(spec, output_text, truncated=truncated)
+    deterministic = deterministic_checks(spec, output_text, hit_token_limit=hit_token_limit)
     return _combine(
         spec_unit=spec.unit_id, document=spec.document, condition=condition,
         deterministic=deterministic, judgment=judgment, checks_run=True,
@@ -485,10 +537,14 @@ V1_FLAG_MAP = {
 def evaluate_v1_row(row: Mapping[str, Any]) -> OutputEvaluation:
     """Re-express one frozen v1 unblinded score row under the v2 contract.
 
-    Read-only: the row is not modified. v1 never judged artifact/function
-    explicitly, so a row without ``task_failure`` is treated as compliant -- the
-    only reading v1 supports. Scorer metadata was not recorded, so the result is
-    marked ``metadata_complete=False``. No text checks run (rows carry no text).
+    Read-only: the row is not modified. v1 never judged artifact or function
+    explicitly, so the absence of ``task_failure`` is not evidence of compliance:
+    such rows get ``task_compliant=None`` (UNKNOWN) and are therefore never usable
+    and never in the fidelity aggregate. A row flagged ``task_failure`` is a
+    confirmed task-form failure. A v1 ``truncated`` flag only records that the
+    token limit was hit; with no text to inspect it becomes an unresolved
+    ``hit_token_limit`` signal. Scorer metadata was not recorded, so the result is
+    marked ``metadata_complete=False``.
     """
 
     task_form: set[str] = set()
@@ -504,11 +560,12 @@ def evaluate_v1_row(row: Mapping[str, Any]) -> OutputEvaluation:
     fidelity = {name: row[f"f_{name}"] for name in FIDELITY_COMPONENTS}
     style = {name: row[f"s_{name}"] for name in STYLE_DIMENSIONS}
     judgment = Judgment(
-        scorer=LEGACY_UNRECORDED_SCORER, artifact_produced=True, function_performed=True,
+        scorer=LEGACY_UNRECORDED_SCORER, artifact_produced=None, function_performed=None,
         task_form_failures=frozenset(task_form), semantic_failures=frozenset(semantic),
         fidelity=fidelity, style=style,
     )
-    deterministic = DeterministicResult(frozenset({TRUNCATED}) if row.get("truncated") else frozenset(), {}, 0)
+    signals = {SIGNAL_HIT_TOKEN_LIMIT: ("v1 row: no text available",)} if row.get("truncated") else {}
+    deterministic = DeterministicResult(frozenset(), signals, 0)
     return _combine(
         spec_unit=row["unit_id"], document=row["document"], condition=row["condition"],
         deterministic=deterministic, judgment=judgment, checks_run=False,
@@ -524,42 +581,83 @@ def _rate(numerator: int, denominator: int) -> float | None:
 
 
 def _mean_or_none(values: Iterable[float | None]) -> float | None:
+    """Mean of the values present. Only for quantities where absence is legitimate."""
+
     present = [v for v in values if v is not None]
     return round(mean(present), 4) if present else None
+
+
+def _strict_mean(values: Iterable[float | None]) -> float | None:
+    """Mean that refuses to average around a missing value: any None gives None."""
+
+    values = list(values)
+    return None if not values or any(v is None for v in values) else round(mean(values), 4)
+
+
+def _bounded(known_yes: int, unknown: int, n: int) -> dict[str, float | None]:
+    """Point rate only when nothing is unknown; bounds always.
+
+    The lower bound counts every unknown as a failure and the upper bound counts
+    every unknown as a success, so an unknown can never silently raise a rate.
+    """
+
+    return {
+        "point": _rate(known_yes, n) if unknown == 0 else None,
+        "lower": _rate(known_yes, n),
+        "upper": _rate(known_yes + unknown, n),
+    }
 
 
 def _document_summary(evals: Sequence[OutputEvaluation]) -> dict[str, Any]:
     n = len(evals)
     compliant = [e for e in evals if e.task_compliant is True]
+    compliance_unknown = sum(e.task_compliant is None for e in evals)
+    status = [e.usable_status for e in evals]
     tf = [e.has_task_form_failure for e in evals]
     sem = [e.has_semantic_failure for e in evals]
+    semantic_unjudged = sum(not e.semantic_judged for e in evals)
+    compliance = _bounded(len(compliant), compliance_unknown, n)
+    usable = _bounded(status.count("usable"), status.count("undetermined"), n)
     return {
         "outputs": n,
         "task_compliant": len(compliant),
-        "task_compliance_undetermined": sum(e.task_compliant is None for e in evals),
+        "task_compliance_unknown": compliance_unknown,
         "task_form_only": sum(a and not b for a, b in zip(tf, sem)),
         "semantic_only": sum(b and not a for a, b in zip(tf, sem)),
         "task_form_and_semantic": sum(a and b for a, b in zip(tf, sem)),
         "neither_family": sum(not a and not b for a, b in zip(tf, sem)),
         "needs_review": sum(e.needs_review for e in evals),
-        "usable": sum(e.usable for e in evals),
-        "task_compliance_rate": _rate(len(compliant), n),
-        "semantic_corruption_rate_all": _rate(sum(sem), n),
+        "usable": status.count("usable"),
+        "usable_undetermined": status.count("undetermined"),
+        "fidelity_basis_outputs": sum(e.fidelity_in_scope for e in compliant),
+        "task_compliance_rate": compliance["point"],
+        "task_compliance_rate_lower": compliance["lower"],
+        "task_compliance_rate_upper": compliance["upper"],
+        "semantic_corruption_rate_all": _rate(sum(sem), n) if semantic_unjudged == 0 else None,
         "semantic_corruption_rate_among_compliant": _rate(sum(e.has_semantic_failure for e in compliant), len(compliant)),
-        "usable_rate": _rate(sum(e.usable for e in evals), n),
+        "usable_rate": usable["point"],
+        "usable_rate_lower": usable["lower"],
+        "usable_rate_upper": usable["upper"],
         "fidelity_mean_among_compliant": _mean_or_none(e.fidelity_total for e in compliant if e.fidelity_in_scope),
         "style_mean_all": _mean_or_none(e.style_composite for e in evals),
         "style_mean_among_usable": _mean_or_none(e.style_composite for e in evals if e.usable),
     }
 
 
-_DOC_RATE_KEYS = (
-    "task_compliance_rate", "semantic_corruption_rate_all", "semantic_corruption_rate_among_compliant",
-    "usable_rate", "fidelity_mean_among_compliant", "style_mean_all", "style_mean_among_usable",
+# Point rates: averaged across documents only when every document has a value.
+_STRICT_RATE_KEYS = (
+    "task_compliance_rate", "task_compliance_rate_lower", "task_compliance_rate_upper",
+    "semantic_corruption_rate_all", "usable_rate", "usable_rate_lower", "usable_rate_upper",
+)
+# Conditional means: a document with no eligible output legitimately has none.
+_CONDITIONAL_KEYS = (
+    "semantic_corruption_rate_among_compliant", "fidelity_mean_among_compliant",
+    "style_mean_all", "style_mean_among_usable",
 )
 _COUNT_KEYS = (
-    "outputs", "task_compliant", "task_compliance_undetermined", "task_form_only", "semantic_only",
-    "task_form_and_semantic", "neither_family", "needs_review", "usable",
+    "outputs", "task_compliant", "task_compliance_unknown", "task_form_only", "semantic_only",
+    "task_form_and_semantic", "neither_family", "needs_review", "usable", "usable_undetermined",
+    "fidelity_basis_outputs",
 )
 
 
@@ -580,9 +678,8 @@ def summarize(evaluations: Iterable[OutputEvaluation]) -> dict[str, Any]:
         per_doc = {doc: _document_summary(evals) for doc, evals in sorted(docs.items())}
         all_evals = [e for evals in docs.values() for e in evals]
         n_docs = len(per_doc)
-        headline = {
-            key: _mean_or_none(summary[key] for summary in per_doc.values()) for key in _DOC_RATE_KEYS
-        }
+        headline = {key: _strict_mean(s[key] for s in per_doc.values()) for key in _STRICT_RATE_KEYS}
+        headline.update({key: _mean_or_none(s[key] for s in per_doc.values()) for key in _CONDITIONAL_KEYS})
         headline["documents_contributing_fidelity"] = sum(
             s["fidelity_mean_among_compliant"] is not None for s in per_doc.values()
         )
