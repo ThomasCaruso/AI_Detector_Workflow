@@ -1,0 +1,11 @@
+{
+ "schema": "guarded-primary-analysis-config-v1",
+ "note": "Pre-declared 2026-11-03 before any fresh document exists. Changes only by dated correction in docs/research/EXPERIMENT_DESIGN.md.",
+ "arms": ["A1", "A2", "A3", "A4", "A4c"],
+ "confirmatory": [["A2", "A1"], ["A3", "A2"], ["A4", "A3"]],
+ "descriptive": [["A4", "A4c"], ["A3", "A1"]],
+ "alpha": {"stage1": 0.005, "final": 0.045},
+ "delta": 0.20,
+ "seed": 20261103,
+ "packet_seed": 20261104
+}

@@ -109,16 +109,33 @@ def wilcoxon_signed_rank_exact(
 def sign_test_exact(
     differences: Sequence[float], *, alternative: str = "greater"
 ) -> ExactTestResult:
-    """One-sided exact sign test. Reported alongside Wilcoxon, never instead of it."""
+    """Exact sign test. Reported alongside Wilcoxon, never instead of it.
 
+    ``alternative`` is ``greater``, ``less`` or ``two-sided``. Two-sided p is twice the smaller
+    tail, capped at 1. (Before 2026-11-03 any value other than ``greater`` silently ran the
+    ``less`` test, so a caller asking for ``two-sided`` got a one-sided p in the wrong
+    direction; unknown values now raise.)
+    """
+
+    if alternative not in ("greater", "less", "two-sided"):
+        raise ValueError(f"unsupported alternative {alternative!r}")
     kept = [d for d in differences if d != 0]
     dropped = len(differences) - len(kept)
     if not kept:
         return ExactTestResult(0.0, 1.0, 0, dropped, alternative, "exact-sign-test")
-    wins = sum(1 for d in kept if (d > 0 if alternative == "greater" else d < 0))
     n = len(kept)
-    p = sum(math.comb(n, k) for k in range(wins, n + 1)) / 2**n
-    return ExactTestResult(float(wins), p, n, dropped, alternative, "exact-sign-test")
+    positives = sum(1 for d in kept if d > 0)
+
+    def upper(k: int) -> float:
+        return sum(math.comb(n, i) for i in range(k, n + 1)) / 2**n
+
+    if alternative == "greater":
+        return ExactTestResult(float(positives), upper(positives), n, dropped, alternative, "exact-sign-test")
+    negatives = n - positives
+    if alternative == "less":
+        return ExactTestResult(float(negatives), upper(negatives), n, dropped, alternative, "exact-sign-test")
+    p = min(1.0, 2 * min(upper(positives), upper(negatives)))
+    return ExactTestResult(float(positives), p, n, dropped, alternative, "exact-sign-test")
 
 
 def non_inferiority_wilcoxon_exact(

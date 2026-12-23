@@ -1,0 +1,41 @@
+{
+ "schema": "guarded-benchmark-v1",
+ "run_name": "experiment-f-stage1",
+ "root_seed": "<FILLED BY runner harness-config>",
+ "units_path": "<FILLED BY runner harness-config>",
+ "data_partition": "<FILLED BY runner harness-config>",
+ "evaluation_scorer_prompt_sha256": "db93b1304838f320e79add6b8fb25d7cf0c93a042a36fa5add02d512526b32d5",
+ "evaluation_scorer_model": "<EXACT EVALUATOR MODEL ID - recorded before scoring>",
+ "human_validity_gate": "pending",
+ "backends": "<FILLED BY runner harness-config>",
+ "judges": "<FILLED BY runner harness-config>",
+ "verifier_sets": {
+  "gates": [
+   {"type": "contract_deterministic"},
+   {"type": "anchors"},
+   {"type": "task_form_heuristics", "echo_run": 12}
+  ],
+  "judged": [
+   {"type": "contract_deterministic"},
+   {"type": "anchors"},
+   {"type": "task_form_heuristics", "echo_run": 12},
+   {"type": "judge", "judge": "phi4"}
+  ]
+ },
+ "arms": [
+  {"name": "A1", "generate": [["base_v1", 1]], "verifiers": "gates",
+   "policy": {"selection": "passthrough", "require_semantic_judgment": false, "require_task_form_judgment": false}},
+  {"name": "A2", "generate": [["base_v3", 1]], "verifiers": "gates",
+   "policy": {"selection": "passthrough", "require_semantic_judgment": false, "require_task_form_judgment": false}},
+  {"name": "A3", "generate": [["lora_v3", 1]], "verifiers": "gates",
+   "policy": {"selection": "passthrough", "require_semantic_judgment": false, "require_task_form_judgment": false}},
+  {"name": "A4", "generate": [["base_v3", 2], ["lora_v3", 2]], "verifiers": "judged",
+   "policy": {"selection": "guarded", "require_semantic_judgment": true, "require_task_form_judgment": true,
+              "rank_objectives": ["fidelity_total", "style_composite"],
+              "preference_order": ["base_v3", "lora_v3"], "fallback_backends": [], "max_revisions": 0}},
+  {"name": "A4c", "generate": [["base_v3", 2], ["lora_v3", 2]], "verifiers": "gates",
+   "policy": {"selection": "random_gate_pass", "random_seed": 20261103,
+              "require_semantic_judgment": false, "require_task_form_judgment": false}}
+ ],
+ "comparisons": [["A2", "A1"], ["A3", "A2"], ["A4", "A3"], ["A4", "A4c"], ["A3", "A1"]]
+}

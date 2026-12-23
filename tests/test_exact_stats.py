@@ -153,3 +153,21 @@ def test_exact_zero_shifted_difference_is_dropped():
 
     assert r.n_dropped_zero == 1
     assert r.n_used == 2
+
+
+def test_sign_test_two_sided_is_twice_the_smaller_tail():
+    from authorship_shift.exact_stats import sign_test_exact
+
+    assert sign_test_exact([1] * 6, alternative="two-sided").p_value == pytest.approx(2 / 64)
+    assert sign_test_exact([-1] * 6, alternative="two-sided").p_value == pytest.approx(2 / 64)
+    assert sign_test_exact([1, -1, 1, -1], alternative="two-sided").p_value == 1.0
+    # one-sided results are unchanged
+    assert sign_test_exact([1] * 6).p_value == pytest.approx(1 / 64)
+    assert sign_test_exact([-1] * 6, alternative="less").p_value == pytest.approx(1 / 64)
+
+
+def test_sign_test_refuses_unknown_alternatives():
+    from authorship_shift.exact_stats import sign_test_exact
+
+    with pytest.raises(ValueError):
+        sign_test_exact([1, 1], alternative="two_sided")

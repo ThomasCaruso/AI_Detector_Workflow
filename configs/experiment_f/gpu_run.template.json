@@ -1,0 +1,57 @@
+{
+ "schema": "guarded-gpu-run-v1",
+ "run_name": "experiment-f-stage1",
+ "partition": "fresh_holdout",
+ "root_seed": 20261103,
+ "units": {"path": "<PRIVATE: frozen/units.test.jsonl>", "sha256": "<sha256 from the intake manifest>"},
+ "intake_manifest": {"path": "<PRIVATE: frozen/manifest.json>", "sha256": "<sha256 printed by intake freeze>"},
+ "model": {
+  "repo": "Qwen/Qwen3-8B",
+  "revision": "b968826d9c46dd6066d109eabc6255188de91218",
+  "snapshot_dir": "<HOST: ~/.cache/huggingface/hub/models--Qwen--Qwen3-8B/snapshots/b968826d9c46dd6066d109eabc6255188de91218>",
+  "weights_sha256": {}
+ },
+ "adapters": {
+  "expd": {
+   "dir": "<HOST: path to the Experiment D adapter directory>",
+   "weights_sha256": "e49a78336cb74ced95a11488c1548de4328305ea27794d8458b7f2fcc5eff4b9",
+   "config_sha256": "97de1348951b0109196b511d14add9f448e839da38637b66be09083befa6de21"
+  }
+ },
+ "decoding": {"temperature": 0.7, "top_p": 0.8, "top_k": 20, "min_p": 0.0, "repetition_penalty": 1.0,
+              "max_new_tokens": 768, "do_sample": true, "enable_thinking": false},
+ "load": {"quantization": "nf4", "compute_dtype": "bfloat16"},
+ "generators": [
+  {"name": "base_v1", "serializer": "semantic-plan-v1", "adapter": null, "scale": null, "samples": 1},
+  {"name": "base_v3", "serializer": "guarded-v3-task-explicit", "adapter": null, "scale": null, "samples": 2},
+  {"name": "lora_v3", "serializer": "guarded-v3-task-explicit", "adapter": "expd", "scale": 0.5, "samples": 2}
+ ],
+ "judge": {
+  "name": "phi4",
+  "model": "microsoft/phi-4",
+  "revision": "2db69c1c3e91a05d2c64a3185acfbaf36f744e25",
+  "snapshot_dir": "<HOST: ~/.cache/huggingface/hub/models--microsoft--phi-4/snapshots/2db69c1c3e91a05d2c64a3185acfbaf36f744e25>",
+  "judge_generators": ["base_v3", "lora_v3"],
+  "validation_pairs": "<PRIVATE: judge_validation_pairs.v1.jsonl>",
+  "validation_pairs_sha256": "<sha256 printed by build_judge_validation_pairs.py>"
+ },
+ "out_dir": "<HOST: private run directory, e.g. ~/runs/experiment-f-stage1>",
+ "requirements": {
+  "min_gpu_free_mib": 20000,
+  "min_disk_free_gb": 60,
+  "packages": {"torch": "<pin at host setup>", "transformers": "<pin>", "peft": "<pin>",
+               "bitsandbytes": "<pin>", "accelerate": "<pin>"},
+  "verify_weight_digests": true
+ },
+ "cost": {
+  "hourly_rate_usd": "<live on-demand rate recorded at rental>",
+  "budget_usd": "<authorized cap>",
+  "assumed_decode_tokens_per_s": 15,
+  "assumed_mean_new_tokens": 234,
+  "assumed_judge_tokens_per_s": 10,
+  "assumed_judge_new_tokens": 350,
+  "assumed_model_load_hours": 0.03,
+  "assumed_setup_hours": 0.5,
+  "buffer_fraction": 0.25
+ }
+}
